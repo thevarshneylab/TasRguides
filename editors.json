@@ -1,0 +1,79 @@
+{
+  "$comment": "TIGR-Tas effectors. A tigRNA is matureLen nt and is assembled as scaffold.fiveEdge + spacer A + scaffold.loop + spacer B + scaffold.threeEdge, where each spacer is spacerLen nt. Every repeat in a TIGR array runs box D (UG) ... box C (CCA), and validateEditors() enforces that on each scaffold block, so a typo cannot silently produce an unorderable tigRNA. To add an effector, copy a block and edit it; no code changes are needed. Run `node test.js` afterwards to check the file is still valid.",
+  "scaffoldProvenance": "The TasR scaffold parts are not printed in the paper. They were reconstructed from the only TasR tigRNA deposited with it (Addgene 238213, pMIIS948-CXCR4, 36-nt insert AGCCAAAUGUACAAUGAAACCCAUUCAAACGUUGCG) plus the box C / box D rule: exactly one split of that 36-mer gives a 5' edge half ending in CCA, a loop starting with UG and ending with CCA, and a 3' edge half starting with UG. test.js re-derives it by brute force. Confirm against your own vector before ordering oligos.",
+  "sources": [
+    {
+      "key": "faure2025",
+      "citation": "Faure G, Saito M, Wilkinson ME, et al. TIGR-Tas: A family of modular RNA-guided DNA-targeting systems in prokaryotes and their viruses. Science. 2025;387:eadv9789.",
+      "doi": "10.1126/science.adv9789"
+    },
+    {
+      "key": "addgene238213",
+      "citation": "Addgene plasmid 238213 (pMIIS948-CXCR4): TasR tigRNA expression targeting CXCR4 under a U6 promoter, deposited with Faure et al. 2025.",
+      "doi": "",
+      "note": "Source of the 36-nt tigRNA from which the scaffold parts were reconstructed."
+    }
+  ],
+  "editors": [
+    {
+      "id": "ParTasR",
+      "family": "TasR",
+      "organism": "Parcubacteria (candidate phyla radiation)",
+      "nuclease": "RuvC",
+      "pam": "none",
+      "spacerLen": 9,
+      "matureLen": 36,
+      "stagger": 8,
+      "maxGap": 2,
+      "targetLen": 18,
+      "scaffold": {
+        "fiveEdge": "AGCCA",
+        "loop": "UGAAACCCA",
+        "threeEdge": "UGCG"
+      },
+      "reportedEfficiency": "up to 3.6% indels at CXCR4 in HEK293FT, unoptimised",
+      "source": "faure2025",
+      "use": "First choice of the two orthologs tested in human cells — roughly four-fold more active than TaTasR at the best site. Nothing is published on activity in zebrafish embryos."
+    },
+    {
+      "id": "TaTasR",
+      "family": "TasR",
+      "organism": "Thermoproteota archaeon",
+      "nuclease": "RuvC",
+      "pam": "none",
+      "spacerLen": 9,
+      "matureLen": 36,
+      "stagger": 8,
+      "maxGap": 2,
+      "targetLen": 18,
+      "scaffold": {
+        "fiveEdge": "AGCCA",
+        "loop": "UGAAACCCA",
+        "threeEdge": "UGCG"
+      },
+      "reportedEfficiency": "up to 0.8% indels at CXCR4 in HEK293FT, unoptimised",
+      "source": "faure2025",
+      "use": "The ortholog the structural and biochemical work was done on. Lower editing than ParTasR in human cells; useful if you want the best-characterised protein."
+    },
+    {
+      "id": "TasR-10nt-stagger",
+      "family": "TasR",
+      "organism": "either ortholog",
+      "nuclease": "RuvC",
+      "pam": "none",
+      "spacerLen": 9,
+      "matureLen": 36,
+      "stagger": 10,
+      "maxGap": 2,
+      "targetLen": 18,
+      "scaffold": {
+        "fiveEdge": "AGCCA",
+        "loop": "UGAAACCCA",
+        "threeEdge": "UGCG"
+      },
+      "reportedEfficiency": "same enzymes; alternative break width",
+      "source": "faure2025",
+      "use": "The paper words the cut direction inconsistently: the Results give 8-nt 3' overhangs, the structure section implies 10. Both readings put the break midpoint on the half-site junction, so designs are identical and only the reported nick positions and overhang widen. Use this entry if your own end-mapping says 10."
+    }
+  ]
+}

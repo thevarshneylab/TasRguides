@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TasR Guide Designer — tigRNA design for zebrafish TIGR-Tas editing</title>
+<meta name="description" content="Design tigRNA guides for zebrafish genome editing with TIGR-Tas (TasR) nucleases. Two 9-nt spacers, no PAM, staggered 8-nt 3' overhang — ranks candidate sites, builds the 36-nt tigRNA and the cloning cassette, and reports seed-weighted off-target risk.">
+<meta name="author" content="Gaurav K. Varshney">
+<link rel="canonical" href="https://thevarshneylab.github.io/TasRguides/">
+<meta property="og:title" content="TasR Guide Designer">
+<meta property="og:description" content="tigRNA design for zebrafish TIGR-Tas (TasR) genome editing.">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='13' font-size='13'>&#129436;</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: single column — input panel, ranked guide list, tigRNA inspector,
+   reference tables. */
+:root{
+  --bg:#f5f4f0;
+  --panel:#ffffff;
+  --ink:#1c1e22;
+  --muted:#60656e;
+  --line:#ddd9d1;
+  --accent:#0f6f68;        /* guides, primary actions */
+  --halfa:#1d5fa8;         /* half-site A / spacer A */
+  --halfb:#9a3f86;         /* half-site B / spacer B */
+  --nick:#c2521a;          /* the two nick positions */
+  --overhang:#d8efe9;      /* staggered-break wash */
+  --warn:#8a6d1f;
+  --font-ui:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --font-mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#15171a; --panel:#1d2024; --ink:#e9e7e2; --muted:#9aa1ab; --line:#32363c;
+    --accent:#58c8bd; --halfa:#6ba6e8; --halfb:#d992c8; --nick:#f08a52;
+    --overhang:#15393a; --warn:#d6b85a; color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#15171a; --panel:#1d2024; --ink:#e9e7e2; --muted:#9aa1ab; --line:#32363c;
+  --accent:#58c8bd; --halfa:#6ba6e8; --halfb:#d992c8; --nick:#f08a52;
+  --overhang:#15393a; --warn:#d6b85a; color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+img{max-width:100%}
+[hidden]{display:none !important}
+body{
+  background:var(--bg); color:var(--ink); font-family:var(--font-ui);
+  font-size:15px; line-height:1.5;
+  padding-left:max(16px,env(safe-area-inset-left,0px));
+  padding-right:max(16px,env(safe-area-inset-right,0px));
+  padding-block:28px 56px;
+}
+.wrap{max-width:1040px;margin:0 auto;display:flex;flex-direction:column;gap:26px}
+h1{font-size:clamp(24px,4vw,32px);font-weight:600;letter-spacing:-.02em;margin:0;text-wrap:balance}
+h2{font-size:18px;font-weight:600;margin:0 0 10px}
+h3{font-size:14px;font-weight:600;margin:18px 0 6px}
+.sub{color:var(--muted);margin:6px 0 0;max-width:68ch}
+.eyebrow{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px}
+.row{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end}
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
+label{font-size:12px;font-weight:600;color:var(--muted);letter-spacing:.02em}
+textarea,select,input[type=text],input[type=number]{
+  font-family:var(--font-mono);font-size:13px;color:var(--ink);background:var(--bg);
+  border:1px solid var(--line);border-radius:7px;padding:9px 10px;width:100%;
+}
+textarea{min-height:104px;resize:vertical;line-height:1.6;letter-spacing:.04em}
+select{font-family:var(--font-ui);min-width:160px}
+input[type=number]{width:110px}
+button{
+  font-family:var(--font-ui);font-size:13px;font-weight:600;cursor:pointer;
+  border:1px solid var(--line);background:var(--panel);color:var(--ink);
+  border-radius:7px;padding:9px 14px;
+}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{opacity:.5;cursor:default}
+.checks{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:12px}
+.check{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
+.check input{accent-color:var(--accent)}
+.note{color:var(--muted);font-size:13px;margin:10px 0 0}
+.alert{border-left:3px solid var(--warn);padding:8px 12px;background:var(--bg);
+  border-radius:0 7px 7px 0;font-size:13px;margin-top:12px}
+.mono{font-family:var(--font-mono);letter-spacing:.04em}
+
+/* guide cards */
+.guide{border:1px solid var(--line);border-radius:9px;padding:14px;margin-top:12px;background:var(--panel)}
+.guide.top{border-color:var(--accent)}
+.ghead{display:flex;flex-wrap:wrap;gap:10px;align-items:baseline;justify-content:space-between}
+.gtitle{font-family:var(--font-mono);font-size:13px;font-weight:600}
+.score{font-size:12px;color:var(--muted)}
+.score b{color:var(--ink);font-size:15px}
+.track{font-family:var(--font-mono);font-size:13px;line-height:1.45;white-space:pre;
+  overflow-x:auto;margin:12px 0 4px;letter-spacing:.06em}
+.track .a{color:var(--halfa);font-weight:600}
+.track .b{color:var(--halfb);font-weight:600}
+.track .oh{background:var(--overhang)}
+.track .nk{color:var(--nick);font-weight:700}
+.track .lbl{color:var(--muted)}
+dl.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:10px 0 0;font-size:13px}
+dl.kv dt{color:var(--muted)}
+dl.kv dd{margin:0;font-family:var(--font-mono);overflow-wrap:anywhere}
+.cmd{display:flex;gap:8px;align-items:flex-start;margin-top:10px}
+.cmd code{flex:1;font-family:var(--font-mono);font-size:12px;background:var(--bg);
+  border:1px solid var(--line);border-radius:7px;padding:8px 10px;overflow-x:auto;
+  white-space:pre;display:block}
+.flags{margin:10px 0 0;padding-left:18px;font-size:13px;color:var(--warn)}
+.flags li{margin:2px 0}
+table{border-collapse:collapse;width:100%;font-size:13px;margin-top:8px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600;font-size:12px}
+td.mono,th.mono{font-family:var(--font-mono)}
+.pill{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:10px;
+  border:1px solid var(--line);color:var(--muted)}
+.pill.risk{border-color:var(--nick);color:var(--nick)}
+.pill.ok{border-color:var(--accent);color:var(--accent)}
+footer{color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding-top:16px}
+a{color:var(--accent)}
+details{margin-top:10px}
+summary{cursor:pointer;font-weight:600;font-size:14px}
+.topbar{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">Varshney Lab · zebrafish genome engineering</p>
+      <h1>TasR Guide Designer</h1>
+      <p class="sub">tigRNA design for genome editing with <strong>TIGR-Tas</strong> nucleases.
+      Two 9-nt spacers on opposite strands of an 18-bp target, <strong>no PAM</strong>,
+      and a staggered cut leaving an 8-nt 3′ overhang. Runs entirely in your
+      browser — nothing is uploaded.</p>
+    </div>
+    <button id="theme" title="Toggle light / dark">◐</button>
+  </header>
+
+  <section class="panel">
+    <h2>Target sequence</h2>
+    <div class="field">
+      <label for="seq">Paste a region — exon, CDS or amplicon (FASTA headers and numbers are ignored)</label>
+      <textarea id="seq" spellcheck="false" placeholder="ATGTCTCTCCATCTCCTCCTCTTCTTCTTCCTCCAGCTCTTCAGCTCG..."></textarea>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <div class="field">
+        <label for="editor">Effector</label>
+        <select id="editor"></select>
+      </div>
+      <div class="field">
+        <label for="offset">Coordinate of base 1 (optional)</label>
+        <input type="number" id="offset" value="1" min="1" step="1">
+      </div>
+      <div class="field">
+        <label for="cdsStart">CDS starts at base (optional)</label>
+        <input type="number" id="cdsStart" placeholder="e.g. 84" min="1" step="1">
+      </div>
+      <div class="field">
+        <label for="cdsLen">Total CDS length, bp (optional)</label>
+        <input type="number" id="cdsLen" placeholder="e.g. 1596" min="3" step="3">
+      </div>
+      <div class="field">
+        <label for="top">Show</label>
+        <select id="top">
+          <option value="10">top 10</option>
+          <option value="25" selected>top 25</option>
+          <option value="50">top 50</option>
+        </select>
+      </div>
+    </div>
+    <div class="checks">
+      <span class="check"><input type="checkbox" id="gap1"><label for="gap1">allow 1-bp half-site gap</label></span>
+      <span class="check"><input type="checkbox" id="gap2"><label for="gap2">allow 2-bp gap</label></span>
+      <span class="check"><input type="checkbox" id="bothOri"><label for="bothOri">also show A/B-swapped guides</label></span>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="primary" id="run">Design guides</button>
+      <button id="example">Load example</button>
+      <button id="clear">Clear</button>
+    </div>
+    <div id="inputMsg"></div>
+  </section>
+
+  <section class="panel" id="resultsPanel" hidden>
+    <div class="ghead">
+      <h2 style="margin:0">Ranked guides</h2>
+      <span class="score" id="resultCount"></span>
+    </div>
+    <div class="alert" id="genomeNote">
+      Off-target scoring here covers <strong>only the sequence you pasted</strong>.
+      A browser cannot scan GRCz11, and for a PAM-free nuclease genome-wide
+      specificity is usually the criterion that decides between guides. Run the
+      <code>tigrfish</code> command-line tool in <code>python/</code> with
+      <code>--genome</code> before you order anything.
+    </div>
+    <div id="guides"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Inspect a tigRNA</h2>
+    <p class="note">Paste a 36-nt tigRNA to split it into scaffold and spacers, and
+    recover the duplex it targets. Useful for checking a construct against your vector.</p>
+    <div class="row" style="margin-top:10px">
+      <div class="field" style="flex:1;min-width:280px">
+        <label for="inspectSeq">tigRNA (36 nt)</label>
+        <input type="text" id="inspectSeq" spellcheck="false"
+               placeholder="AGCCAAAUGUACAAUGAAACCCAUUCAAACGUUGCG">
+      </div>
+      <button id="inspectRun">Inspect</button>
+      <button id="inspectExample">Use the deposited CXCR4 tigRNA</button>
+    </div>
+    <div id="inspectOut"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Why TasR design is not Cas9 design</h2>
+    <table>
+      <thead><tr><th></th><th>SpCas9</th><th>TasR</th></tr></thead>
+      <tbody>
+        <tr><td>guide</td><td>one ~20-nt spacer</td><td>36-nt tigRNA, two 9-nt spacers, opposite strands</td></tr>
+        <tr><td>targetable positions</td><td>NGG-adjacent only</td><td><strong>every position</strong> — no PAM</td></tr>
+        <tr><td>mismatch-sensitive region</td><td>PAM-proximal end</td><td><strong>the middle</strong> — each spacer's seed, at its own position 5</td></tr>
+        <tr><td>cut</td><td>blunt</td><td>staggered, 8-nt 3′ overhang</td></tr>
+        <tr><td>unique failure mode</td><td>—</td><td>the two spacers share one molecule and can pair with <em>each other</em></td></tr>
+      </tbody>
+    </table>
+
+    <h3>The off-target ranking inverts</h3>
+    <p class="note">Each spacer's seed is the two bases either side of its nick, and a
+    mismatch there impairs cleavage of that strand, while distal mismatches are
+    tolerated — in the paper's <em>wcaD</em> example one half-site paired at only 6 of 9 bp
+    and the site was still cut. So a mismatch count ranks off-targets backwards:</p>
+    <table>
+      <thead><tr><th class="mono">site</th><th>mismatches</th><th>seeds</th><th>verdict</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">AATGTACAAACGTTTGAA</td><td>0</td><td>intact</td><td><span class="pill risk">identical</span></td></tr>
+        <tr><td class="mono">CATGTACAAACGTTTGGG</td><td>3</td><td>intact</td><td><span class="pill risk">cleavage risk</span></td></tr>
+        <tr><td class="mono">AATGGACAAACGTTTGAA</td><td>1</td><td>broken</td><td><span class="pill">nick risk only</span></td></tr>
+      </tbody>
+    </table>
+    <p class="note">Because each spacer licenses the nick on its own strand, a site with one
+    intact half-site is a <em>nicking</em> risk even when it will not be cut. Those are
+    counted separately.</p>
+
+    <h3>Swapping the spacers is not cosmetic</h3>
+    <p class="note">The cassette you clone is <span class="mono">spacer A + loop repeat + spacer B</span>,
+    so exchanging A and B changes the sequence either side of the loop. Since the loop
+    begins <span class="mono">UG</span>, a spacer ending in <span class="mono">…TTT</span> meets that
+    leading T and makes <span class="mono">TTTT</span> — enough to terminate a U6 transcript. The same
+    site can therefore be transcribable in one orientation and not the other:</p>
+    <div class="track"><span class="lbl">A/B  </span><span class="a">ACGTACTTT</span>TGAAACCCA<span class="b">GTACGTACG</span>   <span class="nk">rejected — TTTT at the junction</span>
+<span class="lbl">B/A  </span><span class="a">GTACGTACG</span>TGAAACCCA<span class="b">ACGTACTTT</span>   ok</div>
+    <p class="note">Tick <em>also show A/B-swapped guides</em> to recover sites that the default
+    orientation discards for this reason.</p>
+
+    <h3>Where the scaffold came from</h3>
+    <p class="note">The constant parts of the tigRNA are not printed in the paper. They were
+    reconstructed, and the reconstruction is checkable: every repeat runs box D
+    (<span class="mono">UG</span>) … box C (<span class="mono">CCA</span>), the mature tigRNA is
+    <span class="mono">[3′ half of an edge repeat] spacer A [loop repeat] spacer B [5′ half of an edge repeat]</span>,
+    and the only TasR tigRNA deposited with the paper
+    (<a href="https://www.addgene.org/238213/" rel="noopener">Addgene 238213</a>) has the
+    36-nt insert <span class="mono">AGCCAAAUGUACAAUGAAACCCAUUCAAACGUUGCG</span>. Exactly one split
+    satisfies all three motif constraints:</p>
+    <div class="track"><span class="lbl">          </span>AGCCA <span class="a">AAUGUACAA</span> UGAAACCCA <span class="b">UUCAAACGU</span> UGCG
+<span class="lbl">          5′edge  </span><span class="a">spacer A  </span><span class="lbl">loop      </span><span class="b">spacer B  </span><span class="lbl">3′edge</span></div>
+    <p class="note"><strong>Confirm against your own vector before ordering oligos.</strong> This is a
+    reconstruction, not a transcription from a published scaffold table.</p>
+
+    <details>
+      <summary>Honest limits</summary>
+      <ul class="note" style="padding-left:18px">
+        <li><strong>The off-target weights are a heuristic, not a fitted model.</strong> No TasR
+        mismatch-tolerance dataset has been published, so the weights encode the paper's
+        qualitative statements and nothing more. Per-half-site mismatch positions are always
+        shown so you can apply your own model.</li>
+        <li><strong>The stagger width rests on a paper that contradicts itself.</strong> The Results
+        give 8-nt 3′ overhangs; the structure section implies 10. Both put the break midpoint on
+        the half-site junction, so designs are unaffected — pick the alternative effector entry
+        if your own end-mapping says 10.</li>
+        <li><strong>Repair-outcome weights are inherited from a Cas9-derived MMEJ predictor</strong>
+        and have not been refit for a staggered 3′-overhang break. Treat the ordering as
+        informative, the absolute out-of-frame percentages as not.</li>
+        <li><strong>Only one spacer orientation is experimentally grounded.</strong> The TasR dimer
+        binds the two spacers pseudo-symmetrically, so the A/B-swapped guide should work, but only
+        the default convention matches the deposited construct.</li>
+        <li><strong>Published efficiencies are low</strong> — 0.8% (TaTasR) to 3.6% (ParTasR) in
+        HEK293FT, unoptimised. Nothing is known about TasR activity in zebrafish embryos. Always
+        sequence a matched uninjected control.</li>
+        <li><strong>Strain polymorphism</strong> is the commonest silent failure in zebrafish: a
+        guide over a TU/AB/WIK SNP simply does not cut. Filtering by VCF needs the command-line
+        tool.</li>
+      </ul>
+    </details>
+  </section>
+
+  <footer>
+    <p>Reference: Faure G, Saito M, Wilkinson ME, et al. <em>TIGR-Tas: A family of modular
+    RNA-guided DNA-targeting systems in prokaryotes and their viruses.</em> Science
+    2025;387:eadv9789. <a href="https://doi.org/10.1126/science.adv9789" rel="noopener">doi:10.1126/science.adv9789</a></p>
+    <p>Source and the <code>tigrfish</code> command-line tool for genome-wide screening:
+    <a href="https://github.com/thevarshneylab/TasRguides" rel="noopener">github.com/thevarshneylab/TasRguides</a>.
+    MIT licensed.</p>
+  </footer>
+
+</div>
+<script src="tasr.js?v=5855be2bfe"></script>
+<script src="app.js?v=5855be2bfe"></script>
+</body>
+</html>

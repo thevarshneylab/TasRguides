@@ -1,0 +1,48 @@
+cff-version: 1.2.0
+title: TasR Guide Designer
+message: >-
+  If you use this tool, please cite the publication the TIGR-Tas parameters
+  are taken from, listed under references below.
+type: software
+authors:
+  - family-names: Varshney
+    given-names: Gaurav K.
+    affiliation: Oklahoma Medical Research Foundation, Oklahoma City, OK, USA
+    # orcid: "https://orcid.org/0000-0000-0000-0000"
+repository-code: "https://github.com/thevarshneylab/TasRguides"
+url: "https://thevarshneylab.github.io/TasRguides/"
+abstract: >-
+  A browser-based tigRNA designer for zebrafish genome editing with TIGR-Tas
+  (TasR) nucleases. Ranks candidate 18-bp targets for a PAM-free, two-spacer
+  guide, builds the 36-nt tigRNA and its cloning cassette, scores off-target
+  risk with per-spacer seed weighting, and emits the matching CRISPResso2
+  command. A command-line tool is included for genome-wide screening.
+keywords:
+  - TIGR-Tas
+  - TasR
+  - tigRNA
+  - genome editing
+  - zebrafish
+  - guide RNA design
+license: MIT
+version: 0.1.0
+date-released: "2026-12-09"
+references:
+  - type: article
+    title: >-
+      TIGR-Tas: A family of modular RNA-guided DNA-targeting systems in
+      prokaryotes and their viruses
+    authors:
+      - family-names: Faure
+        given-names: Guilhem
+      - family-names: Saito
+        given-names: Makoto
+      - family-names: Wilkinson
+        given-names: Max E.
+      - family-names: Zhang
+        given-names: Feng
+    journal: Science
+    volume: 387
+    start: eadv9789
+    year: 2025
+    doi: 10.1126/science.adv9789

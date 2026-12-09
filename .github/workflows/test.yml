@@ -1,0 +1,35 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check editors.json is valid JSON
+        run: node -e "JSON.parse(require('fs').readFileSync('editors.json','utf8'))"
+      - name: Check scripts parse
+        run: node --check tasr.js && node --check app.js
+      - name: Run test suite
+        run: node test.js
+      - name: index.html must reference the current asset version
+        run: node tools/stamp.js --check
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install the command-line tool
+        run: pip install -e ./python
+      - name: Run its test suite
+        run: cd python && python -m pytest -q

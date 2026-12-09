@@ -1,0 +1,1536 @@
+diff --git a/CRISPResso2/CRISPRessoCORE.py b/CRISPResso2/CRISPRessoCORE.py
+index 10edaa6..784fbdc 100644
+--- a/CRISPResso2/CRISPRessoCORE.py
++++ b/CRISPResso2/CRISPRessoCORE.py
+@@ -22,7 +22,7 @@ from concurrent.futures import ProcessPoolExecutor, wait
+ from datetime import datetime
+ from functools import partial
+ from multiprocessing import Process
+-from CRISPResso2 import CRISPRessoCOREResources, CRISPRessoShared
++from CRISPResso2 import CRISPRessoCOREResources, CRISPRessoShared, CRISPRessoTIGR
+ from CRISPResso2.writers import vcf
+ 
+ CRISPRessoProVersion = CRISPRessoShared.get_C2Pro_version()
+@@ -2976,6 +2976,69 @@ def main():
+                 if coords != "":
+                     amplicon_quant_window_coordinates_arr[idx] = coords
+ 
++        # TIGR-Tas guides (TasR / TasH)
++        #
++        # A tigRNA carries two spacers that pair with opposite strands of two
++        # adjacent half-sites, and the Tas nuclease cuts across the junction
++        # between them with a stagger. That cannot be expressed as "one spacer
++        # cut at a fixed offset from its 3' end", so the pair of spacers is
++        # resolved against the amplicon here and handed on as an equivalent
++        # (guide sequence, window centre, window size) triple. Everything
++        # downstream -- alignment, allele tables, plots -- is then unchanged.
++        tigr_sites = []
++        if args.tigr_guide and args.tigr_guide != 'None':
++            # --quantification_window_size is defined relative to the 3' end of a
++            # single spacer, which has no meaning for a two-spacer guide, so it is
++            # deliberately not consulted here. The window comes from the stagger
++            # unless --tigr_window_size overrides it.
++            tigr_window_size = args.tigr_window_size if args.tigr_window_size >= 0 else None
++
++            try:
++                (tigr_guide_seqs, tigr_guide_names, tigr_qw_centers, tigr_qw_sizes,
++                 tigr_sites, tigr_warnings) = CRISPRessoTIGR.expand_tigr_guides(
++                    args.tigr_guide, args.tigr_guide_name,
++                    amplicon_seq_arr, amplicon_name_arr,
++                    max_gap=args.tigr_gap,
++                    stagger=args.tigr_stagger,
++                    max_mismatches=args.tigr_max_mismatches,
++                    require_opposite_strands=args.tigr_require_opposite_strands,
++                    window_size=tigr_window_size,
++                )
++            except CRISPRessoTIGR.TigrGuideError as e:
++                raise CRISPRessoShared.BadParameterException(str(e))
++
++            for message in tigr_warnings:
++                warn(message)
++
++            guides.extend(tigr_guide_seqs)
++            guide_names.extend(tigr_guide_names)
++            guide_qw_centers.extend(tigr_qw_centers)
++            guide_qw_sizes.extend(tigr_qw_sizes)
++            guide_plot_cut_points.extend([not args.base_editor_output] * len(tigr_guide_seqs))
++
++            for site in tigr_sites:
++                if site.overhang_len:
++                    break_desc = ('nicks at %d and %d, %d nt 3\' overhang'
++                                  % (site.nick_bottom + 1, site.nick_top + 1,
++                                     site.overhang_len))
++                else:
++                    break_desc = 'blunt cut (--tigr_stagger 0)'
++                info('TIGR guide %s on %s: half-site A %d-%d (%s), half-site B %d-%d (%s), '
++                     'gap %d bp, cut at %d, %s'
++                     % (site.name, site.amplicon_name,
++                        site.hit_a.start + 1, site.hit_a.end, site.hit_a.strand,
++                        site.hit_b.start + 1, site.hit_b.end, site.hit_b.strand,
++                        site.gap, site.cut_point + 1, break_desc))
++                amp_idx = amplicon_name_arr.index(site.amplicon_name)
++                info('\n' + CRISPRessoTIGR.render_site_schematic(
++                    site, amplicon_seq_arr[amp_idx]))
++                qw_start, qw_end = site.quantification_window(tigr_window_size)
++                info('TIGR guide %s quantification window: %d-%d (1-based, %d bp). '
++                     'Derived from --tigr_stagger=%d; --quantification_window_size '
++                     'does not apply to TIGR guides, use --tigr_window_size to override.'
++                     % (site.name, qw_start + 1, qw_end + 1, qw_end - qw_start + 1,
++                        args.tigr_stagger))
++
+         # Prime editing
+         if 'Prime-edited' in amplicon_name_arr:
+             raise CRISPRessoShared.BadParameterException("An amplicon named 'Prime-edited' must not be provided.")
+@@ -4484,6 +4547,36 @@ def main():
+ 
+         info('Saving processed data...')
+ 
++        if tigr_sites:
++            tigr_table_filename = 'TIGR_target_sites.txt'
++            tigr_window_size = args.tigr_window_size if args.tigr_window_size >= 0 else None
++            with open(_jp(tigr_table_filename), 'w') as tigr_fh:
++                tigr_fh.write(CRISPRessoTIGR.format_site_table(
++                    tigr_sites, window_size=tigr_window_size))
++            crispresso2_info['results']['tigr_target_sites_filename'] = tigr_table_filename
++            crispresso2_info['results']['tigr_target_sites'] = [
++                {
++                    'name': site.name,
++                    'amplicon': site.amplicon_name,
++                    'spacer_a': site.hit_a.seq,
++                    'spacer_b': site.hit_b.seq,
++                    'target_seq': site.target_seq,
++                    'layout': site.layout,
++                    'start': site.start,
++                    'end': site.end,
++                    'gap': site.gap,
++                    'cut_point': site.cut_point,
++                    'nick_top': site.nick_top,
++                    'nick_bottom': site.nick_bottom,
++                    'overhang_interval': site.overhang_interval,
++                    'stagger': site.stagger,
++                    'spacer_a_mismatches': list(site.hit_a.mismatches),
++                    'spacer_b_mismatches': list(site.hit_b.mismatches),
++                    'seed_mismatches': [[lab, pos] for lab, pos, _ in site.seed_mismatches],
++                }
++                for site in tigr_sites
++            ]
++
+         if args.vcf_output:
+             vcf_path = _jp('CRISPResso_output.vcf')
+             vcf.write_vcf_file(
+diff --git a/CRISPResso2/CRISPRessoShared.py b/CRISPResso2/CRISPRessoShared.py
+index 7dd6565..b728e99 100644
+--- a/CRISPResso2/CRISPRessoShared.py
++++ b/CRISPResso2/CRISPRessoShared.py
+@@ -2344,6 +2344,16 @@ def safety_check(crispresso2_info, aln_stats, guardrails):
+     for name in crispresso2_info['results']['ref_names']:
+         amplicons[name] = crispresso2_info['results']['refs'][name]['sequence_length']
+         guide_groups.update(crispresso2_info['results']['refs'][name]['sgRNA_sequences'])
++    # TIGR-Tas targets are 18 bp by design (two 9 bp half-sites), so the
++    # minimum-sgRNA-length guardrail does not apply to them.
++    tigr_targets = set()
++    for site in crispresso2_info['results'].get('tigr_target_sites', []):
++        target = site.get('target_seq')
++        if target:
++            tigr_targets.add(target)
++            tigr_targets.add(reverse_complement(target))
++    guide_groups -= tigr_targets
++
+     unique_guides = {guide: len(guide) for guide in guide_groups}
+ 
+     totalReadsGuardrail = TotalReadsGuardrail(messageHandler, guardrails['min_total_reads'])
+diff --git a/CRISPResso2/CRISPRessoTIGR.py b/CRISPResso2/CRISPRessoTIGR.py
+new file mode 100644
+index 0000000..fc9c9b1
+--- /dev/null
++++ b/CRISPResso2/CRISPRessoTIGR.py
+@@ -0,0 +1,647 @@
++"""
++TIGR-Tas support for CRISPResso2.
++
++Background
++----------
++TIGR-Tas systems (Faure, Saito et al., Science 2025, doi:10.1126/science.adv9789)
++are RNA-guided DNA-targeting systems that are *not* CRISPR-Cas. The guide is a
++~36 nt processed RNA (a "tigRNA") carved out of a Tandem Interspaced Guide RNA
++array. Unlike an sgRNA, a tigRNA carries **two** short spacers -- spacer A and
++spacer B, 9 nt each in the characterised systems -- held apart by a loop repeat.
++
++The two spacers base-pair with **opposite strands** of the target duplex, over
++two adjacent half-sites. The optimal target is therefore an 18 bp duplex made of
++a 9 bp half-site A and a 9 bp half-site B. Gaps of 1-2 bp between the half-sites
++are tolerated; larger gaps abolish cleavage. There is **no PAM** -- a randomised
++8 bp TAM screen showed no motif requirement.
++
++TasR (the RuvC-nuclease-bearing Tas effector) cuts both strands at a fixed
++position relative to each spacer, "in an identical way" for the two spacers,
++yielding a staggered double-strand break with 8 nt 3' overhangs.
++
++Why that matters for CRISPResso2
++--------------------------------
++CRISPResso2's whole guide model is "one contiguous spacer, cut at a fixed offset
++from its 3' end (the PAM-proximal end)". Three of its assumptions break here:
++
++1. *One spacer.* A tigRNA has two, and only their **combination** defines a site.
++   Handing CRISPResso2 a single 9 mer would match all over a typical amplicon.
++2. *Offset from the 3' end of the guide.* A TasR break is not referenced to one
++   end of one spacer; it straddles the junction between the two half-sites.
++3. *A blunt cut at a single point.* A TasR break is staggered over 8 bp, so a
++   2 bp quantification window centred on one point (CRISPResso2's default)
++   under-counts the repair footprint.
++
++Geometry used here
++------------------
++The paper's Results state 8 nt 3' overhangs; the cut is described relative to the
++nucleotide pairing with spacer position 5. The paper words this inconsistently
++("3' to" in the Results, "5' to" in the structure section). Working the geometry
++through for a symmetric 18 bp site:
++
++* cutting 5' to the base pairing with spacer position 5 on each strand gives
++  nicks after target positions 5 and 13 (1-based) -> an **8 nt 3' overhang**;
++* cutting 3' to that base gives nicks after positions 4 and 14 -> a 10 nt 3'
++  overhang.
++
++The 8 nt reading is the one consistent with the stated overhang length, so it is
++the default. Critically, **both readings put the midpoint of the break at the
++same place: the junction between half-site A and half-site B.** This module
++therefore anchors on the junction (which is unambiguous) and treats the stagger
++width as a parameter (``--tigr_stagger``, default 8).
++
++                     half-site A            half-site B
++                  <--- 9 bp --->          <--- 9 bp --->
++        5' ...  A A A A A A A A A | B B B B B B B B B ... 3'
++        3' ...  t t t t t t t t t | b b b b b b b b b ... 5'
++                    ^        junction        ^
++                    |                        |
++              bottom nick              top nick
++              (cut_point-4)            (cut_point+4)
++                    <------ 8 nt ------>
++                      3' overhang region
++
++``cut_point`` follows the CRISPResso2 convention: the 0-based index of the base
++immediately 5' of the break on the amplicon's top strand.
++
++Mapping onto CRISPResso2's existing machinery
++---------------------------------------------
++Because both half-sites sit on the same duplex, the **target site is a
++contiguous stretch of the amplicon** even though the guide is not contiguous.
++That lets a resolved TIGR site be expressed in terms CRISPResso2 already speaks:
++
++* ``guide_seq``               = the amplicon substring spanning both half-sites
++* ``quantification_window_center`` = chosen so the cut point lands on the junction
++* ``quantification_window_size``   = stagger // 2, so the window is exactly the
++                                     staggered-break footprint
++
++so the aligner, the allele tables and the plots all keep working unchanged. What
++this module adds is the resolution step (two spacers -> one site), the correct
++geometry, and TIGR-specific reporting (per-half-site mismatches, nick positions,
++seed warnings).
++
++Reference
++---------
++Faure G, Saito M, et al. "TIGR-Tas: A family of modular RNA-guided DNA-targeting
++systems in prokaryotes and their viruses." Science 387:eadv9789 (2025).
++https://doi.org/10.1126/science.adv9789
++"""
++
++import re
++from collections import namedtuple
++
++__all__ = [
++    'TigrSite',
++    'SpacerHit',
++    'DEFAULT_SPACER_LEN',
++    'DEFAULT_STAGGER',
++    'MAX_TOLERATED_GAP',
++    'reverse_complement',
++    'parse_tigr_guide',
++    'find_spacer_hits',
++    'resolve_tigr_sites',
++    'site_to_crispresso_guide',
++    'render_site_schematic',
++    'format_site_table',
++    'expand_tigr_guides',
++    'describe_resolution_failure',
++    'TigrGuideError',
++]
++
++
++class TigrGuideError(Exception):
++    """Raised when a TIGR guide cannot be parsed or located."""
++    pass
++
++
++# ---------------------------------------------------------------------------
++# Constants from the characterised TIGR-Tas systems
++# ---------------------------------------------------------------------------
++
++#: Spacer length in the characterised FpTIGR / TaTIGR systems (SpTIGR uses 8+8).
++DEFAULT_SPACER_LEN = 9
++
++#: Width of the staggered break, in nt. The Results report 8 nt 3' overhangs.
++DEFAULT_STAGGER = 8
++
++#: Gaps of 1-2 bp between half-sites are tolerated; larger gaps abolish cleavage.
++MAX_TOLERATED_GAP = 2
++
++#: Number of bp either side of each nick treated as the cleavage-critical "seed".
++#: The paper defines the seed as the two nucleotides 3' of the cut on each
++#: spacer-matching sequence; mismatches there impair cleavage of that strand.
++SEED_LEN = 2
++
++#: Separators accepted between the two spacers of one TIGR guide.
++_SPACER_SEPARATORS = '+_/:|'
++
++_IUPAC_DNA = set('ACGTN')
++
++
++#: One match of a single spacer against an amplicon.
++#:   seq         -- the spacer as supplied (DNA, U->T, upper case)
++#:   start, end  -- 0-based half-open interval on the amplicon top strand
++#:   strand      -- '+' if the spacer reads the same as the top strand there,
++#:                  '-' if it reads as the reverse complement (i.e. the spacer
++#:                  base-pairs with the top strand)
++#:   mismatches  -- positions within the spacer (0-based, 5'->3') that mismatch
++SpacerHit = namedtuple('SpacerHit', ['seq', 'start', 'end', 'strand', 'mismatches'])
++
++
++class TigrSite(object):
++    """A resolved TIGR-Tas target site on one amplicon.
++
++    All coordinates are 0-based indices into the amplicon top strand.
++    ``end`` coordinates are exclusive, in the usual Python convention.
++    """
++
++    def __init__(self, name, amplicon_name, amplicon_seq, hit_a, hit_b,
++                 gap, stagger=DEFAULT_STAGGER):
++        self.name = name
++        self.amplicon_name = amplicon_name
++        self.hit_a = hit_a
++        self.hit_b = hit_b
++        self.gap = gap
++        self.stagger = stagger
++
++        left, right = (hit_a, hit_b) if hit_a.start < hit_b.start else (hit_b, hit_a)
++        self.left_hit = left
++        self.right_hit = right
++        self.start = left.start
++        self.end = right.end
++        self.target_seq = amplicon_seq[self.start:self.end]
++
++        # The break straddles the junction between the two half-sites. With a
++        # gap of g the junction is taken at the middle of the gap.
++        self.cut_point = left.end - 1 + (gap // 2)
++
++        half = stagger // 2
++        #: index of the base 5' of the nick on the top strand
++        self.nick_top = self.cut_point + half
++        #: index of the base 5' of the nick on the bottom strand
++        self.nick_bottom = self.cut_point - half
++        #: inclusive interval of the single-stranded overhang left by the break,
++        #: or None for a blunt cut (stagger 0), which leaves no overhang
++        self.overhang_interval = ((self.nick_bottom + 1, self.nick_top)
++                                  if stagger > 0 else None)
++        #: length of the overhang in nt (0 for a blunt cut)
++        self.overhang_len = stagger if stagger > 0 else 0
++
++        # A and B half-sites are on opposite strands in a genuine TIGR site.
++        self.spacers_on_opposite_strands = (hit_a.strand != hit_b.strand)
++
++        self.seed_mismatches = self._seed_mismatches()
++
++    # -- derived descriptions ------------------------------------------------
++
++    @property
++    def layout(self):
++        """Human-readable description of how the two spacers sit on the amplicon."""
++        first = 'A' if self.left_hit is self.hit_a else 'B'
++        second = 'B' if first == 'A' else 'A'
++        return '%s(%s)-%s(%s)' % (first, self.left_hit.strand,
++                                  second, self.right_hit.strand)
++
++    @property
++    def total_mismatches(self):
++        return len(self.hit_a.mismatches) + len(self.hit_b.mismatches)
++
++    def _seed_mismatches(self):
++        """Mismatch positions that fall in the cleavage-critical seed.
++
++        The seed is the ``SEED_LEN`` bp immediately flanking each nick, inside
++        the corresponding half-site. Mismatches there impair cleavage of that
++        strand; mismatches distal to the cut are better tolerated and a single
++        transversion on one side can convert TasR into a nickase.
++        """
++        seed_positions = set()
++        for nick in (self.nick_top, self.nick_bottom):
++            for offset in range(SEED_LEN):
++                seed_positions.add(nick - offset)
++                seed_positions.add(nick + 1 + offset)
++
++        flagged = []
++        for label, hit in (('A', self.hit_a), ('B', self.hit_b)):
++            for mm in hit.mismatches:
++                # translate a within-spacer position to an amplicon index
++                if hit.strand == '+':
++                    amp_idx = hit.start + mm
++                else:
++                    amp_idx = hit.end - 1 - mm
++                if amp_idx in seed_positions:
++                    flagged.append((label, mm, amp_idx))
++        return flagged
++
++    def quantification_window(self, window_size=None):
++        """Inclusive (start, end) of the quantification window on the amplicon."""
++        if window_size is None:
++            window_size = max(1, self.stagger // 2)
++        return (max(0, self.cut_point - window_size + 1),
++                self.cut_point + window_size)
++
++    def __repr__(self):
++        return ('TigrSite(name=%r, amplicon=%r, %d-%d, gap=%d, layout=%s, '
++                'cut_point=%d, nicks=%d/%d, mismatches=%d)'
++                % (self.name, self.amplicon_name, self.start, self.end,
++                   self.gap, self.layout, self.cut_point,
++                   self.nick_bottom, self.nick_top, self.total_mismatches))
++
++
++# ---------------------------------------------------------------------------
++# Sequence helpers
++# ---------------------------------------------------------------------------
++
++_COMPLEMENT = {'A': 'T', 'T': 'A', 'C': 'G', 'G': 'C', 'N': 'N'}
++
++
++def reverse_complement(seq):
++    """Reverse complement an upper-case DNA string."""
++    return ''.join(_COMPLEMENT.get(base, 'N') for base in reversed(seq))
++
++
++def _clean_spacer(seq, label):
++    """Normalise one spacer: strip whitespace, upper case, RNA -> DNA."""
++    cleaned = re.sub(r'\s+', '', seq).upper().replace('U', 'T')
++    if not cleaned:
++        raise TigrGuideError('%s is empty.' % label)
++    bad = sorted(set(cleaned) - _IUPAC_DNA)
++    if bad:
++        raise TigrGuideError(
++            '%s contains characters that are not nucleotides: %s'
++            % (label, ' '.join(bad)))
++    return cleaned
++
++
++def parse_tigr_guide(guide_string):
++    """Split one TIGR guide specification into (spacer_a, spacer_b).
++
++    Accepts the two spacers joined by any of ``+_/:|`` -- for example
++    ``GAGTCCGAG+CTTGCCGTA``. A single 18 nt string is rejected, because
++    splitting it in half would silently guess the spacer boundary and the
++    A/B strand assignment; those must be explicit.
++    """
++    raw = re.sub(r'\s+', '', guide_string)
++    if not raw:
++        raise TigrGuideError('Empty TIGR guide specification.')
++
++    parts = re.split('[' + re.escape(_SPACER_SEPARATORS) + ']', raw)
++    parts = [p for p in parts if p != '']
++
++    if len(parts) != 2:
++        raise TigrGuideError(
++            "A TIGR guide must be given as two spacers joined by '+', e.g. "
++            "--tigr_guide SPACERA+SPACERB (got %r, which splits into %d "
++            "part(s)). A tigRNA carries two spacers that pair with opposite "
++            "strands; the split point and their order cannot be guessed from "
++            "a single sequence." % (guide_string, len(parts)))
++
++    return (_clean_spacer(parts[0], 'Spacer A'),
++            _clean_spacer(parts[1], 'Spacer B'))
++
++
++# ---------------------------------------------------------------------------
++# Locating spacers on an amplicon
++# ---------------------------------------------------------------------------
++
++def _hamming_hits(pattern, subject, max_mismatches):
++    """Yield (start, mismatch_positions) for every window within the threshold."""
++    plen = len(pattern)
++    for start in range(0, len(subject) - plen + 1):
++        mismatches = [i for i in range(plen) if subject[start + i] != pattern[i]]
++        if len(mismatches) <= max_mismatches:
++            yield start, mismatches
++
++
++def find_spacer_hits(spacer, amplicon_seq, max_mismatches=0):
++    """Find every placement of ``spacer`` on ``amplicon_seq``, both strands.
++
++    A ``'+'`` hit means the spacer sequence itself reads along the amplicon top
++    strand there (so the spacer base-pairs with the bottom strand). A ``'-'``
++    hit means the reverse complement reads along the top strand (so the spacer
++    base-pairs with the top strand).
++
++    Mismatch positions are always reported 5'->3' *along the spacer*.
++    """
++    hits = []
++    for start, mismatches in _hamming_hits(spacer, amplicon_seq, max_mismatches):
++        hits.append(SpacerHit(spacer, start, start + len(spacer), '+',
++                              tuple(mismatches)))
++
++    rc_spacer = reverse_complement(spacer)
++    for start, mismatches in _hamming_hits(rc_spacer, amplicon_seq, max_mismatches):
++        # a mismatch at index i of the rc pattern is position len-1-i of the spacer
++        spacer_mm = tuple(sorted(len(spacer) - 1 - i for i in mismatches))
++        hits.append(SpacerHit(spacer, start, start + len(spacer), '-', spacer_mm))
++
++    return hits
++
++
++def resolve_tigr_sites(spacer_a, spacer_b, amplicon_seq, amplicon_name='Reference',
++                       name='TIGR', max_gap=MAX_TOLERATED_GAP,
++                       stagger=DEFAULT_STAGGER, max_mismatches=0,
++                       require_opposite_strands=False):
++    """Find every arrangement of the two spacers that forms a valid TIGR site.
++
++    A site is any placement of half-site A and half-site B that are adjacent on
++    the amplicon, in either order and either orientation, separated by no more
++    than ``max_gap`` bp. Candidates are returned best-first: fewest mismatches,
++    then smallest gap, then opposite-strand arrangements ahead of same-strand
++    ones, since one spacer per strand is the native configuration.
++
++    Returns a list of :class:`TigrSite`.
++    """
++    hits_a = find_spacer_hits(spacer_a, amplicon_seq, max_mismatches)
++    hits_b = find_spacer_hits(spacer_b, amplicon_seq, max_mismatches)
++
++    sites = []
++    seen = set()
++    for hit_a in hits_a:
++        for hit_b in hits_b:
++            if hit_a.start < hit_b.start:
++                gap = hit_b.start - hit_a.end
++            else:
++                gap = hit_a.start - hit_b.end
++            if gap < 0 or gap > max_gap:
++                continue
++
++            opposite = hit_a.strand != hit_b.strand
++            if require_opposite_strands and not opposite:
++                continue
++
++            key = (hit_a.start, hit_a.strand, hit_b.start, hit_b.strand)
++            if key in seen:
++                continue
++            seen.add(key)
++
++            sites.append(TigrSite(name, amplicon_name, amplicon_seq,
++                                  hit_a, hit_b, gap, stagger))
++
++    sites.sort(key=lambda s: (s.total_mismatches,
++                              len(s.seed_mismatches),
++                              s.gap,
++                              0 if s.spacers_on_opposite_strands else 1,
++                              s.start))
++    return sites
++
++
++# ---------------------------------------------------------------------------
++# Handing a resolved site back to CRISPResso2
++# ---------------------------------------------------------------------------
++
++def site_to_crispresso_guide(site, window_size=None):
++    """Express a resolved TIGR site in CRISPResso2's own guide vocabulary.
++
++    Returns ``(guide_seq, quantification_window_center, quantification_window_size)``.
++
++    The guide sequence is the amplicon substring spanning both half-sites, so
++    CRISPResso2's exact-match guide search is guaranteed to find it. The window
++    centre is solved from CRISPResso2's own formula
++
++        cut_point = match_start + quantification_window_center + len(guide) - 1
++
++    so that the cut point lands on the half-site junction rather than at a fixed
++    offset from one end of one spacer. The default window size is half the
++    stagger, which makes the quantification window cover exactly the staggered
++    break footprint -- the 8 bp that a 3'-overhang repair event acts on --
++    instead of CRISPResso2's 2 bp blunt-cut default.
++    """
++    guide_seq = site.target_seq
++    qw_center = site.cut_point - site.start - len(guide_seq) + 1
++    qw_size = max(1, site.stagger // 2) if window_size is None else window_size
++    return guide_seq, qw_center, qw_size
++
++
++# ---------------------------------------------------------------------------
++# Reporting
++# ---------------------------------------------------------------------------
++
++def render_site_schematic(site, amplicon_seq, flank=6):
++    """Draw an ASCII picture of a resolved site, for the log and the report."""
++    start = max(0, site.start - flank)
++    end = min(len(amplicon_seq), site.end + flank)
++    top = amplicon_seq[start:end]
++    bottom = ''.join(_COMPLEMENT.get(b, 'N') for b in top)
++
++    def marker_row(positions, char):
++        row = [' '] * (end - start)
++        for pos in positions:
++            idx = pos - start
++            if 0 <= idx < len(row):
++                row[idx] = char
++        return ''.join(row)
++
++    # half-site extents
++    extent = [' '] * (end - start)
++    for hit, label in ((site.hit_a, 'A'), (site.hit_b, 'B')):
++        for i in range(hit.start, hit.end):
++            idx = i - start
++            if 0 <= idx < len(extent):
++                extent[idx] = label
++
++    overhang = [' '] * (end - start)
++    if site.overhang_interval:
++        for i in range(site.overhang_interval[0], site.overhang_interval[1] + 1):
++            idx = i - start
++            if 0 <= idx < len(overhang):
++                overhang[idx] = '='
++
++    # every row must start the sequence at the same column, or the nick
++    # markers point at the wrong base
++    def row(label, body):
++        return '  %-12s%s' % (label, body)
++
++    lines = [
++        row('half-sites', '   ' + ''.join(extent)),
++        row('top', "5'-%s-3'" % top),
++        row('bottom', "3'-%s-5'" % bottom),
++    ]
++    if site.overhang_len:
++        lines.append(row('top nick', '   ' + marker_row([site.nick_top], 'v')))
++        lines.append(row('bottom nick', '   ' + marker_row([site.nick_bottom], '^')))
++        lines.append(row('overhang', '   ' + ''.join(overhang).rstrip()
++                         + '   (%d nt, 3%s overhang)' % (site.overhang_len, "'")))
++    else:
++        lines.append(row('blunt cut', '   ' + marker_row([site.cut_point], 'v')))
++    return '\n'.join(lines)
++
++
++_TABLE_COLUMNS = [
++    'guide_name', 'amplicon', 'spacer_a', 'spacer_b', 'layout',
++    'site_start_1based', 'site_end_1based', 'gap_bp',
++    'half_site_a_1based', 'half_site_b_1based',
++    'cut_point_1based', 'bottom_nick_1based', 'top_nick_1based',
++    'overhang_1based', 'overhang_nt',
++    'quantification_window_1based',
++    'spacer_a_mismatches', 'spacer_b_mismatches', 'seed_mismatches',
++    'spacers_on_opposite_strands',
++]
++
++
++def describe_resolution_failure(spacer_a, spacer_b, amplicon_seq, amplicon_name,
++                                max_gap=MAX_TOLERATED_GAP, max_mismatches=0):
++    """Explain *why* a TIGR guide did not resolve, rather than just that it didn't.
++
++    The three realistic failure modes are: one spacer absent, both present but
++    too far apart, and both present but written in the wrong strand convention.
++    Each needs a different fix, so the message says which one happened.
++    """
++    hits_a = find_spacer_hits(spacer_a, amplicon_seq, max_mismatches)
++    hits_b = find_spacer_hits(spacer_b, amplicon_seq, max_mismatches)
++
++    def describe(hits, label):
++        if not hits:
++            return '  spacer %s: not found on either strand' % label
++        return '  spacer %s: %s' % (
++            label,
++            '; '.join('%d-%d (%s strand%s)'
++                      % (h.start + 1, h.end, h.strand,
++                         ', %d mismatch(es)' % len(h.mismatches) if h.mismatches else '')
++                      for h in hits[:6]))
++
++    lines = ['TIGR guide %s+%s could not be placed on amplicon %r.'
++             % (spacer_a, spacer_b, amplicon_name)]
++
++    if not hits_a and not hits_b:
++        lines.append('  Neither spacer was found on this amplicon. Check that the '
++                     'spacers belong to this target and that the amplicon sequence '
++                     'is correct.')
++    elif not hits_a:
++        lines.append('  Spacer A was not found on this amplicon.')
++        lines.append(describe(hits_b, 'B'))
++    elif not hits_b:
++        lines.append('  Spacer B was not found on this amplicon.')
++        lines.append(describe(hits_a, 'A'))
++    else:
++        lines.append('  Both spacers were found, but no pair of them is adjacent.')
++        lines.append(describe(hits_a, 'A'))
++        lines.append(describe(hits_b, 'B'))
++        best = None
++        for ha in hits_a:
++            for hb in hits_b:
++                gap = (hb.start - ha.end) if ha.start < hb.start else (ha.start - hb.end)
++                if gap >= 0 and (best is None or gap < best):
++                    best = gap
++        if best is not None:
++            lines.append('  Closest arrangement leaves a %d bp gap; TIGR-Tas '
++                         'tolerates at most %d bp.' % (best, max_gap))
++
++    lines.append('  A tigRNA spacer pairs with the strand it is complementary to, '
++                 'so the two spacers are normally written in opposite strand '
++                 'conventions. If you supplied both as they read on the same '
++                 'strand, reverse-complement one of them.')
++    if max_mismatches == 0:
++        lines.append('  Matching was exact; use --tigr_max_mismatches to allow '
++                     'for SNPs between your spacers and the amplicon.')
++    return '\n'.join(lines)
++
++
++def expand_tigr_guides(tigr_guide_arg, tigr_guide_name_arg, amplicon_seq_arr,
++                       amplicon_name_arr, max_gap=MAX_TOLERATED_GAP,
++                       stagger=DEFAULT_STAGGER, max_mismatches=0,
++                       require_opposite_strands=False, window_size=None):
++    """Turn ``--tigr_guide`` specifications into CRISPResso2 guide parameters.
++
++    Each comma-separated specification is parsed into two spacers, placed on the
++    first amplicon that yields a valid site, and converted into the
++    ``(guide_seq, quantification_window_center, quantification_window_size)``
++    triple that the rest of CRISPResso2 consumes.
++
++    Returns ``(guide_seqs, guide_names, qw_centers, qw_sizes, sites, warnings)``.
++    Raises :class:`TigrGuideError` with a diagnostic if a guide cannot be placed.
++    """
++    guide_seqs, guide_names, qw_centers, qw_sizes = [], [], [], []
++    sites, warnings = [], []
++
++    specs = [s for s in str(tigr_guide_arg).split(',') if s.strip() != '']
++    supplied_names = [n.strip() for n in str(tigr_guide_name_arg or '').split(',')]
++
++    for idx, spec in enumerate(specs):
++        spacer_a, spacer_b = parse_tigr_guide(spec)
++
++        name = supplied_names[idx] if idx < len(supplied_names) and supplied_names[idx] else 'TIGR%d' % (idx + 1)
++
++        for spacer, label in ((spacer_a, 'A'), (spacer_b, 'B')):
++            if len(spacer) != DEFAULT_SPACER_LEN:
++                warnings.append(
++                    'TIGR guide %s: spacer %s is %d nt. The characterised '
++                    'TIGR-Tas systems use %d nt spacers (SpTIGR uses 8). '
++                    'Proceeding, but check your tigRNA design.'
++                    % (name, label, len(spacer), DEFAULT_SPACER_LEN))
++
++        resolved = None
++        for amp_seq, amp_name in zip(amplicon_seq_arr, amplicon_name_arr):
++            found = resolve_tigr_sites(
++                spacer_a, spacer_b, amp_seq, amplicon_name=amp_name, name=name,
++                max_gap=max_gap, stagger=stagger, max_mismatches=max_mismatches,
++                require_opposite_strands=require_opposite_strands)
++            if found:
++                resolved = found
++                break
++
++        if resolved is None:
++            raise TigrGuideError(describe_resolution_failure(
++                spacer_a, spacer_b, amplicon_seq_arr[0], amplicon_name_arr[0],
++                max_gap=max_gap, max_mismatches=max_mismatches))
++
++        site = resolved[0]
++        if len(resolved) > 1:
++            warnings.append(
++                'TIGR guide %s matches %d arrangements on amplicon %s; using the '
++                'best-scoring one at %d-%d. Others: %s'
++                % (name, len(resolved), site.amplicon_name, site.start + 1, site.end,
++                   ', '.join('%d-%d' % (s.start + 1, s.end) for s in resolved[1:5])))
++
++        if not site.spacers_on_opposite_strands:
++            warnings.append(
++                'TIGR guide %s: both spacers match the same strand convention. '
++                'In a native tigRNA the two spacers pair with opposite strands. '
++                'The geometry below is still applied, but confirm the design.' % name)
++
++        if site.seed_mismatches:
++            warnings.append(
++                'TIGR guide %s: mismatch(es) in the seed next to the nick (%s). '
++                'Seed mismatches impair cleavage of that strand and can make '
++                'TasR behave as a nickase.'
++                % (name, ', '.join('spacer %s position %d' % (lab, pos + 1)
++                                   for lab, pos, _ in site.seed_mismatches)))
++
++        guide_seq, qw_center, qw_size = site_to_crispresso_guide(site, window_size)
++        guide_seqs.append(guide_seq)
++        guide_names.append(name)
++        qw_centers.append(qw_center)
++        qw_sizes.append(qw_size)
++        sites.append(site)
++
++    return guide_seqs, guide_names, qw_centers, qw_sizes, sites, warnings
++
++
++def format_site_table(sites, window_size=None):
++    """Build a tab-separated table of resolved sites (header row included)."""
++    rows = ['\t'.join(_TABLE_COLUMNS)]
++    for site in sites:
++        qw_start, qw_end = site.quantification_window(window_size)
++        row = [
++            site.name,
++            site.amplicon_name,
++            site.hit_a.seq,
++            site.hit_b.seq,
++            site.layout,
++            str(site.start + 1),
++            str(site.end),
++            str(site.gap),
++            '%d-%d' % (site.hit_a.start + 1, site.hit_a.end),
++            '%d-%d' % (site.hit_b.start + 1, site.hit_b.end),
++            str(site.cut_point + 1),
++            str(site.nick_bottom + 1),
++            str(site.nick_top + 1),
++            ('%d-%d' % (site.overhang_interval[0] + 1, site.overhang_interval[1] + 1)
++             if site.overhang_interval else 'none'),
++            str(site.overhang_len),
++            '%d-%d' % (qw_start + 1, qw_end + 1),
++            ','.join(str(m + 1) for m in site.hit_a.mismatches) or 'none',
++            ','.join(str(m + 1) for m in site.hit_b.mismatches) or 'none',
++            ','.join('%s:%d' % (lab, pos + 1) for lab, pos, _ in site.seed_mismatches) or 'none',
++            'yes' if site.spacers_on_opposite_strands else 'no',
++        ]
++        rows.append('\t'.join(row))
++    return '\n'.join(rows) + '\n'
+diff --git a/CRISPResso2/args.json b/CRISPResso2/args.json
+index cb5735b..707f5b3 100644
+--- a/CRISPResso2/args.json
++++ b/CRISPResso2/args.json
+@@ -70,6 +70,55 @@
+             "default": "",
+             "tools": ["Core", "Batch", "Pooled", "WGS"]
+         },
++        "tigr_guide": {
++            "name": "TIGR Guide",
++            "keys": ["-tg", "--tigr_guide"],
++            "help": "TIGR-Tas (TasR/TasH) guide, given as the two tigRNA spacers joined by '+', e.g. --tigr_guide GAGTCCGAG+CTTGCCGTA (spacer A + spacer B, 9 nt each in the characterised systems). Separate multiple TIGR guides with commas. Unlike an sgRNA, a tigRNA carries two spacers that base-pair with OPPOSITE strands over two adjacent half-sites, so each spacer is normally written in the opposite strand convention to the other; if you have both as they read on the same strand, reverse-complement one of them. TIGR-Tas requires no PAM. CRISPResso locates the pair of half-sites on the amplicon, places the cut at the junction between them, and sets the quantification window to cover the staggered break (see --tigr_stagger). Use --tigr_guide instead of --sgRNA for TIGR experiments; both kinds of guide can be given in one run.",
++            "type": "str",
++            "default": "None",
++            "tools": ["Core", "Batch", "Pooled", "WGS"]
++        },
++        "tigr_guide_name": {
++            "keys": ["-tgn", "--tigr_guide_name"],
++            "help": "Names for the TIGR guides, comma-separated, in the same order as --tigr_guide. Defaults to TIGR1, TIGR2, ...",
++            "type": "str",
++            "default": "",
++            "tools": ["Core", "Batch", "Pooled", "WGS"]
++        },
++        "tigr_gap": {
++            "keys": ["--tigr_gap"],
++            "help": "Largest gap, in bp, allowed between the two half-sites when locating a TIGR target. TIGR-Tas tolerates 1-2 bp gaps with similar efficiency; larger gaps abolish cleavage. Default 2.",
++            "type": "int",
++            "default": 2,
++            "tools": ["Core", "Batch", "Pooled", "WGS"]
++        },
++        "tigr_stagger": {
++            "keys": ["--tigr_stagger"],
++            "help": "Width, in nt, of the staggered double-strand break produced by the Tas nuclease. TasR leaves 8 nt 3' overhangs, so the default is 8. This sets where the two nicks are reported (half the stagger either side of the half-site junction) and, unless --tigr_window_size is given, makes the quantification window exactly cover the staggered-break footprint. Set to 0 for a blunt-cutting, nickase or nuclease-dead effector.",
++            "type": "int",
++            "default": 8,
++            "tools": ["Core", "Batch", "Pooled", "WGS"]
++        },
++        "tigr_window_size": {
++            "keys": ["--tigr_window_size"],
++            "help": "Quantification window size for TIGR guides, in bp either side of the half-site junction. Default -1, meaning derive it from --tigr_stagger so the window covers exactly the staggered-break footprint (4 either side of the junction for TasR's 8 nt overhang). Note that --quantification_window_size does NOT apply to TIGR guides: a window referenced to the 3' end of a single spacer is meaningless for a two-spacer guide, so use this parameter instead. The window actually used is written to the log and to TIGR_target_sites.txt.",
++            "type": "int",
++            "default": -1,
++            "tools": ["Core", "Batch", "Pooled", "WGS"]
++        },
++        "tigr_max_mismatches": {
++            "keys": ["--tigr_max_mismatches"],
++            "help": "Mismatches allowed per spacer when locating a TIGR target on the amplicon. Default 0 (exact). Raise this if your amplicon carries a SNP relative to the tigRNA spacers; mismatches are reported per half-site, and those falling in the seed next to a nick are flagged because they impair cleavage of that strand.",
++            "type": "int",
++            "default": 0,
++            "tools": ["Core", "Batch", "Pooled", "WGS"]
++        },
++        "tigr_require_opposite_strands": {
++            "keys": ["--tigr_require_opposite_strands"],
++            "help": "Only accept TIGR sites where the two spacers pair with opposite strands, which is the native tigRNA configuration. Off by default so that spacers supplied in a single strand convention still resolve, with a warning.",
++            "action": "store_true",
++            "tools": ["Core", "Batch", "Pooled", "WGS"]
++        },
+         "flexiguide_seq": {
+             "keys": ["-fg", "--flexiguide_seq"],
+             "help": "sgRNA sequence (flexible) (can be comma-separated list of multiple flexiguides). The flexiguide sequence will be aligned to the amplicon sequence(s), as long as the guide sequence has homology as set by --flexiguide_homology.",
+diff --git a/design_docs/TIGR_TAS.md b/design_docs/TIGR_TAS.md
+new file mode 100644
+index 0000000..17beb88
+--- /dev/null
++++ b/design_docs/TIGR_TAS.md
+@@ -0,0 +1,205 @@
++# TIGR-Tas (TasR / TasH) support
++
++This document explains how CRISPResso2 was adapted to quantify editing by
++TIGR-Tas nucleases, why the sgRNA model does not transfer, and which numbers in
++the implementation are load-bearing.
++
++Reference for all biology below: Faure G, Saito M, et al., *TIGR-Tas: A family
++of modular RNA-guided DNA-targeting systems in prokaryotes and their viruses*,
++Science 387:eadv9789 (2025), <https://doi.org/10.1126/science.adv9789>.
++
++---
++
++## 1. What is different about a TIGR guide
++
++| | SpCas9 sgRNA | TIGR-Tas tigRNA |
++|---|---|---|
++| guide | one ~20 nt spacer | one ~36 nt RNA carrying **two** spacers, A and B, 9 nt each, separated by a loop repeat |
++| pairing | spacer pairs with the target strand | spacer A and spacer B pair with **opposite strands** |
++| target | 20 bp protospacer + PAM | 18 bp duplex = 9 bp half-site A + 9 bp half-site B, adjacent; 1–2 bp gaps tolerated, larger gaps abolish cleavage |
++| motif requirement | NGG PAM | **none** — a randomised 8 bp TAM screen showed no motif |
++| break | blunt, 3 bp from the PAM-proximal end | **staggered, 8 nt 3′ overhangs** |
++| efficiency in HEK293FT | tens of percent | 0.8% (TaTasR) to 3.6% (ParTasR) at CXCR4, unoptimised |
++
++Three CRISPResso2 assumptions break:
++
++1. **One contiguous spacer.** Only the *combination* of the two spacers defines a
++   TIGR site. A single 9-mer matches a typical amplicon many times over, so
++   passing one spacer as `--sgRNA` is meaningless.
++2. **Cut at a fixed offset from the guide's 3′ end.** A TasR break is not
++   referenced to the end of either spacer; it straddles the junction between the
++   two half-sites.
++3. **A blunt cut at one point.** CRISPResso2's default quantification window is
++   2 bp wide. A TasR break is staggered over 8 bp, so repair products are spread
++   across a region four times wider than that window.
++
++## 2. Geometry, and the one ambiguity in the paper
++
++The paper states 8 nt 3′ overhangs, and locates the cut relative to the base
++pairing with **spacer position 5**, with each spacer "specifying the nicking site
++in an identical way". It words the direction inconsistently: the Results say the
++cut is 3′ of that base, the structure section says 5′ of it.
++
++Working the geometry through on a symmetric 18 bp site (top-strand positions
++1–18, half-site A = 1–9, half-site B = 10–18):
++
++- **cut 5′ of the base pairing with spacer position 5** → nicks after positions 5
++  and 13 → overhang = 13 − 5 = **8 nt, 3′**;
++- **cut 3′ of that base** → nicks after positions 4 and 14 → overhang = **10 nt, 3′**.
++
++Only the first reading reproduces the stated 8 nt overhang, so it is the
++default. What matters more for the implementation: **both readings put the
++midpoint of the break at the same place — the junction between the two
++half-sites.** The midpoint is therefore unambiguous and is used as the anchor,
++while the stagger width is exposed as `--tigr_stagger` (default 8).
++
++```
++                 half-site A            half-site B
++              <--- 9 bp --->          <--- 9 bp --->
++    5' ...  A A A A A A A A A | B B B B B B B B B ... 3'
++    3' ...  t t t t t t t t t | b b b b b b b b b ... 5'
++                  ^       junction        ^
++            bottom nick               top nick
++            (spacer A pos 5)          (spacer B pos 5)
++                  <------ 8 nt ------>
++                     3' overhang
++```
++
++Each nick falls at position 5 of its own spacer, on the strand that spacer pairs
++with. The seed — the 2 nt next to the cut, where mismatches impair cleavage of
++that strand and can turn TasR into a nickase — therefore sits around spacer
++position 5, not at the junction and not at the distal end.
++
++## 3. How this maps onto CRISPResso2 without forking the pipeline
++
++The key observation: **although the guide is not contiguous, the target is.**
++Both half-sites lie on the same duplex, so a resolved TIGR site is a contiguous
++stretch of the amplicon. That lets the site be re-expressed in the vocabulary
++CRISPResso2 already speaks, after which alignment, allele tables, nucleotide
++quilts and plots all work untouched:
++
++| CRISPResso2 parameter | value derived for a TIGR site |
++|---|---|
++| `guide_seq` | the amplicon substring spanning both half-sites (so the exact-match guide search always finds it) |
++| `quantification_window_center` | solved from CRISPResso2's own formula `cut_point = match_start + qw_center + len(guide) − 1` so the cut lands on the junction, which works out to `qw_center = −(length of the right-hand half-site + ceil(gap/2))` — i.e. `−9` for a gapless 9+9 site, whichever spacer happens to be on the left |
++| `quantification_window_size` | `stagger // 2` = 4, which makes the window exactly the 8 bp staggered-break footprint |
++
++`CRISPRessoTIGR.site_to_crispresso_guide()` does this conversion, and the unit
++tests verify it by calling CRISPResso2's real
++`CRISPRessoShared.get_amplicon_info_for_guides()` and asserting the cut point and
++window it produces — forward orientation, reverse-complement orientation, all
++three tolerated gap sizes, and asymmetric spacer lengths. The arithmetic is
++checked against the upstream code, not just against itself.
++
++## 4. Why the window width matters, measured
++
++20,000 simulated reads, 3.845% of them edited (769 reads: 734 indels centred on
++the stagger, 35 substitutions), 0.1%/base sequencing error:
++
++| analysis | window (1-based) | reported Modified% | insertions found | deletions found |
++|---|---|---|---|---|
++| `--tigr_guide` (default, stagger-aware) | 126–133 (8 bp) | 4.58% | 173 / 173 | 561 / 561 |
++| `--tigr_guide --tigr_window_size 1` | 129–130 (2 bp) | 3.26% | 97 / 173 | 501 / 561 |
++| the 18-mer passed as `--sgRNA` | 136–137 (2 bp, −3 from the 3′ end) | 1.04% | **0 / 173** | 163 / 561 |
++
++Treating the TIGR target as an sgRNA puts the window outside the break
++altogether and undercounts editing 3.7-fold, missing every insertion. The
++stagger-aware window recovers all 734 simulated indels exactly.
++
++The gap between the reported 4.58% and the true 3.845% is background: ~147 reads
++whose only change in the 8 bp window is a sequencing-error substitution. At
++TasR's reported 0.8–3.6% efficiencies this background is a large fraction of the
++signal, which is a property of the experiment rather than of the software — see
++§6.
++
++## 5. Usage
++
++```bash
++CRISPResso -r1 treated.fastq -a AMPLICON \
++    --tigr_guide GAGTCCGAG+CTTGCCGTA \
++    --tigr_guide_name CXCR4_TasR
++```
++
++The two spacers are joined by `+` (also accepted: `_ / : |`); several TIGR guides
++are separated by commas. A single 18-mer is **rejected** rather than split down
++the middle, because the split point and the A/B strand assignment cannot be
++guessed from one sequence.
++
++### Strand convention
++
++A tigRNA spacer pairs with the strand it is complementary to, so the two spacers
++are normally written in **opposite** strand conventions — one reads along the
++amplicon top strand, the other as its reverse complement. If both are supplied
++as they read on the same strand, the site still resolves (the geometry is
++unaffected) but a warning is emitted, since it usually means a design-file
++transcription error. `--tigr_require_opposite_strands` makes it an error.
++
++### Parameters
++
++| flag | default | meaning |
++|---|---|---|
++| `-tg`, `--tigr_guide` | – | the two spacers, joined by `+` |
++| `-tgn`, `--tigr_guide_name` | `TIGR1`, … | names |
++| `--tigr_gap` | 2 | largest half-site gap accepted when locating the site |
++| `--tigr_stagger` | 8 | width of the staggered break; sets nick positions and the default window. Use 0 for a blunt or nuclease-dead effector |
++| `--tigr_window_size` | −1 | window half-width in bp; −1 derives it from the stagger |
++| `--tigr_max_mismatches` | 0 | mismatches allowed per spacer when locating the site |
++| `--tigr_require_opposite_strands` | off | reject same-strand-convention arrangements |
++
++`--quantification_window_size` deliberately does **not** apply to TIGR guides: it
++is defined relative to the 3′ end of a single spacer, which has no meaning for a
++two-spacer guide. Use `--tigr_window_size`. The window actually used is written
++to the log and to `TIGR_target_sites.txt`. Ordinary `--sgRNA` guides are
++unaffected and can be combined with TIGR guides in one run.
++
++### Outputs
++
++Everything CRISPResso2 normally writes, plus `TIGR_target_sites.txt`: one row per
++resolved site with the half-site intervals and strands, the gap, the cut point,
++both nick positions, the overhang span, the window used, per-half-site mismatch
++positions and a seed-mismatch flag. The same fields are added to
++`CRISPResso2_info.json` under `results.tigr_target_sites`. The run log also
++carries an ASCII schematic of each site with both nicks and the overhang marked.
++
++### Failure diagnostics
++
++The three realistic failure modes need different fixes, so they are reported
++differently: a spacer absent from the amplicon; both spacers present but too far
++apart (the message gives the closest arrangement's gap and the tolerated
++maximum); and both present in the same strand convention. Each message names the
++positions and strands actually found.
++
++## 6. Caveats for TasR experiments
++
++- **Run a matched untreated control.** At 0.8–3.6% editing, the background rate
++  of substitutions in an 8 bp window is a meaningful fraction of the signal.
++  Quantify the control the same way and compare with `CRISPRessoCompare`, or add
++  `--ignore_substitutions` if only indels are of interest. Reporting treated-only
++  percentages at these efficiencies will overstate editing.
++- **The stagger is a parameter, not a measurement.** 8 nt comes from the paper's
++  Results; the structure section implies 10 (§2). If your own end-mapping says
++  otherwise for your ortholog, set `--tigr_stagger` accordingly.
++- **Spacer lengths.** 9 nt is the characterised optimum (SpTIGR uses 8). Other
++  lengths work but emit a warning; the geometry adapts, including for asymmetric
++  spacer pairs.
++- **TasH** (the HNH-nuclease Tas) is handled by the same code path; only
++  `--tigr_stagger` would differ if its ends differ.
++- **Nuclease-dead or nickase variants.** A single transversion 5′ of the cut
++  impairs only one strand, producing a nickase. For binding-only or nickase
++  experiments set `--tigr_stagger 0` so the window is centred tightly on the
++  junction, or set `--tigr_window_size` explicitly.
++- **Off-target analysis.** Specificity is split across two 9 bp half-sites, so a
++  single mismatch count is not informative on its own. `--tigr_max_mismatches`
++  reports mismatches per half-site and flags those in the seed, which are the
++  ones that block cleavage.
++
++## 7. Files
++
++| path | role |
++|---|---|
++| `CRISPResso2/CRISPRessoTIGR.py` | all TIGR logic: parsing, site resolution, geometry, reporting. No dependency on the rest of CRISPResso2 |
++| `CRISPResso2/CRISPRessoCORE.py` | ~94 added lines: expand TIGR guides into guide parameters, log the geometry, write the site table |
++| `CRISPResso2/CRISPRessoShared.py` | 10 added lines: exempt TIGR targets from the minimum-sgRNA-length guardrail (18 bp is by design) |
++| `CRISPResso2/args.json` | the seven `--tigr_*` parameters |
++| `tests/unit_tests/test_CRISPRessoTIGR.py` | 34 tests, including cross-checks against upstream `get_amplicon_info_for_guides` |
++| `scripts/simulate_tigr_reads.py` | simulate TasR amplicon reads with a known edit profile, for validating a pipeline |
+diff --git a/scripts/simulate_tigr_reads.py b/scripts/simulate_tigr_reads.py
+new file mode 100644
+index 0000000..48cf515
+--- /dev/null
++++ b/scripts/simulate_tigr_reads.py
+@@ -0,0 +1,135 @@
++#!/usr/bin/env python3
++"""Simulate amplicon-sequencing reads from a TIGR-Tas (TasR) editing experiment.
++
++TasR leaves a staggered double-strand break with 8 nt 3' overhangs across the
++junction of the two tigRNA half-sites, and the reported editing efficiencies in
++human cells are low (roughly 0.8-3.6% without optimisation). Both facts matter
++when checking an analysis pipeline: the edits sit on the stagger rather than at
++a single blunt point, and they are rare enough that window placement and
++background handling change the answer noticeably.
++
++This generates a FASTQ with a controllable editing rate, an indel size
++distribution centred on the staggered break, and a sequencing error rate, so a
++pipeline's output can be compared against a known truth.
++
++Example
++-------
++    python simulate_tigr_reads.py \
++        --amplicon-out amplicon.txt --fastq-out treated.fastq \
++        --editing-rate 0.036 --n-reads 20000 --seed 1
++"""
++
++import argparse
++import random
++
++SPACER_A = 'GAGTCCGAG'
++SPACER_B = 'CTTGCCGTA'
++
++LEFT_FLANK = ('TTCAGGCATAGCTACCAGTGCATGCATTAGCCTAGGATCTGGCATTACGGATCCATTGCA'
++              'TTCGGATCACCTAGGCATTACGGATCATTCCGGATTACGCATGCATTAGGCATTCGGATC')
++RIGHT_FLANK = ('ACGTTAGCCATTGGACCTAGCATCGATCGGATCCATTAGCCATTGGACCATTGCATTAGC'
++               'CATTGGACCTAGCATCGATCGGATCCATTAGCCATTGGACCATTGCATTAGCCATTGGAC')
++
++COMPLEMENT = {'A': 'T', 'T': 'A', 'C': 'G', 'G': 'C', 'N': 'N'}
++
++
++def reverse_complement(seq):
++    return ''.join(COMPLEMENT[b] for b in reversed(seq))
++
++
++def build_amplicon():
++    """Amplicon carrying one 18 bp TIGR site in the native strand arrangement."""
++    target = SPACER_A + reverse_complement(SPACER_B)
++    return LEFT_FLANK + target + RIGHT_FLANK, len(LEFT_FLANK), target
++
++
++def make_edit(seq, cut_point, rng):
++    """Apply one NHEJ-like edit to a staggered break at ``cut_point``.
++
++    Repair of a 3'-overhang break mostly deletes across the overhang, so
++    deletions are centred on the stagger rather than on a single point.
++    Insertions are shorter and often templated by the overhang.
++    """
++    roll = rng.random()
++    if roll < 0.72:
++        size = rng.choice([1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20])
++        # centre the deletion on the stagger, with a little jitter
++        start = cut_point - size // 2 + rng.randint(-2, 2)
++        start = max(0, min(start, len(seq) - size))
++        return seq[:start] + seq[start + size:], 'D%d' % size
++    if roll < 0.95:
++        size = rng.choice([1, 1, 1, 2, 2, 3, 4, 8])
++        pos = cut_point + 1 + rng.randint(-1, 1)
++        pos = max(0, min(pos, len(seq)))
++        insert = ''.join(rng.choice('ACGT') for _ in range(size))
++        return seq[:pos] + insert + seq[pos:], 'I%d' % size
++    # a small share are substitutions at the break
++    pos = max(0, min(cut_point + rng.randint(-3, 4), len(seq) - 1))
++    alt = rng.choice([b for b in 'ACGT' if b != seq[pos]])
++    return seq[:pos] + alt + seq[pos + 1:], 'S1'
++
++
++def add_sequencing_errors(seq, rate, rng):
++    if rate <= 0:
++        return seq
++    out = []
++    for base in seq:
++        if rng.random() < rate:
++            out.append(rng.choice([b for b in 'ACGT' if b != base]))
++        else:
++            out.append(base)
++    return ''.join(out)
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__,
++                                     formatter_class=argparse.RawDescriptionHelpFormatter)
++    parser.add_argument('--fastq-out', required=True)
++    parser.add_argument('--amplicon-out')
++    parser.add_argument('--n-reads', type=int, default=20000)
++    parser.add_argument('--editing-rate', type=float, default=0.036,
++                        help='fraction of reads carrying an edit (default 0.036, '
++                             'the ParTasR CXCR4 rate reported in Science 2025)')
++    parser.add_argument('--error-rate', type=float, default=0.001,
++                        help='per-base sequencing error rate')
++    parser.add_argument('--stagger', type=int, default=8)
++    parser.add_argument('--seed', type=int, default=0)
++    args = parser.parse_args()
++
++    rng = random.Random(args.seed)
++    amplicon, site_start, target = build_amplicon()
++    cut_point = site_start + len(SPACER_A) - 1
++
++    if args.amplicon_out:
++        with open(args.amplicon_out, 'w') as handle:
++            handle.write(amplicon + '\n')
++
++    truth = {}
++    n_edited = 0
++    with open(args.fastq_out, 'w') as handle:
++        for i in range(args.n_reads):
++            if rng.random() < args.editing_rate:
++                seq, label = make_edit(amplicon, cut_point, rng)
++                truth[label] = truth.get(label, 0) + 1
++                n_edited += 1
++            else:
++                seq = amplicon
++            seq = add_sequencing_errors(seq, args.error_rate, rng)
++            handle.write('@read%d\n%s\n+\n%s\n' % (i, seq, 'I' * len(seq)))
++
++    print('amplicon length      : %d' % len(amplicon))
++    print('TIGR site            : %d-%d (1-based), target %s'
++          % (site_start + 1, site_start + len(target), target))
++    print('spacer A / spacer B  : %s / %s' % (SPACER_A, SPACER_B))
++    print('cut point (junction) : %d (1-based)' % (cut_point + 1))
++    print('nicks                : %d and %d (1-based)'
++          % (cut_point + 1 - args.stagger // 2, cut_point + 1 + args.stagger // 2))
++    print('reads                : %d' % args.n_reads)
++    print('edited reads         : %d (%.3f%%)'
++          % (n_edited, 100.0 * n_edited / args.n_reads))
++    print('edit types           : %s'
++          % ', '.join('%s=%d' % kv for kv in sorted(truth.items())))
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/tests/unit_tests/test_CRISPRessoTIGR.py b/tests/unit_tests/test_CRISPRessoTIGR.py
+new file mode 100644
+index 0000000..c62154c
+--- /dev/null
++++ b/tests/unit_tests/test_CRISPRessoTIGR.py
+@@ -0,0 +1,324 @@
++"""Unit tests for TIGR-Tas guide handling."""
++
++import pytest
++
++from CRISPResso2 import CRISPRessoTIGR as T
++from CRISPResso2 import CRISPRessoShared
++
++
++# A synthetic amplicon carrying one 18 bp TIGR site.
++# half-site A = positions 40-48 (0-based), half-site B = 49-57
++SPACER_A = 'GAGTCCGAG'
++SPACER_B = 'CTTGCCGTA'
++LEFT_FLANK = 'TTCAGGCATAGCTACCAGTGCATGCATTAGCCTAGGATCT'   # 40 bp
++RIGHT_FLANK = 'ACGTTAGCCATTGGACCTAGCATCGATCGGATCCATTAGC'  # 40 bp
++
++# Native arrangement: spacer A reads along the top strand (so it pairs with the
++# bottom strand); spacer B pairs with the top strand, so the top strand carries
++# the reverse complement of spacer B.
++TARGET = SPACER_A + T.reverse_complement(SPACER_B)
++AMPLICON = LEFT_FLANK + TARGET + RIGHT_FLANK
++
++
++def _only_site(**kwargs):
++    params = dict(spacer_a=SPACER_A, spacer_b=SPACER_B, amplicon_seq=AMPLICON)
++    params.update(kwargs)
++    sites = T.resolve_tigr_sites(**params)
++    assert len(sites) >= 1, 'no TIGR site resolved'
++    return sites[0]
++
++
++# ---------------------------------------------------------------------------
++# Parsing
++# ---------------------------------------------------------------------------
++
++def test_parse_tigr_guide_splits_on_plus():
++    assert T.parse_tigr_guide('GAGTCCGAG+CTTGCCGTA') == (SPACER_A, SPACER_B)
++
++
++def test_parse_tigr_guide_accepts_rna_and_whitespace():
++    assert T.parse_tigr_guide(' gagucc gag / cuugccgua ') == (SPACER_A, SPACER_B)
++
++
++def test_parse_tigr_guide_rejects_single_sequence():
++    """An 18mer must not be silently split down the middle."""
++    with pytest.raises(T.TigrGuideError):
++        T.parse_tigr_guide('GAGTCCGAGTACGGCAAG')
++
++
++def test_parse_tigr_guide_rejects_bad_nucleotides():
++    with pytest.raises(T.TigrGuideError):
++        T.parse_tigr_guide('GAGTCCXAG+CTTGCCGTA')
++
++
++# ---------------------------------------------------------------------------
++# Site resolution and geometry
++# ---------------------------------------------------------------------------
++
++def test_site_spans_both_half_sites():
++    site = _only_site()
++    assert site.start == len(LEFT_FLANK)
++    assert site.end == len(LEFT_FLANK) + 18
++    assert site.target_seq == TARGET
++    assert site.gap == 0
++
++
++def test_spacers_land_on_opposite_strands():
++    """The native arrangement has one spacer per strand."""
++    site = _only_site()
++    assert site.spacers_on_opposite_strands
++    assert site.hit_a.strand == '+'
++    assert site.hit_b.strand == '-'
++
++
++def test_cut_point_is_the_half_site_junction():
++    site = _only_site()
++    assert site.cut_point == site.start + 9 - 1
++
++
++def test_nicks_are_staggered_by_eight_with_three_prime_overhangs():
++    site = _only_site()
++    assert site.nick_top - site.nick_bottom == 8
++    start, end = site.overhang_interval
++    assert end - start + 1 == 8
++    # the overhang is the central 8 bp of the 18 bp site (positions 6-13, 1-based)
++    assert start - site.start == 5
++    assert end - site.start == 12
++
++
++def test_break_is_centred_on_the_site():
++    """Midpoint of the stagger sits exactly between the two half-sites."""
++    site = _only_site()
++    midpoint = (site.nick_top + site.nick_bottom) / 2
++    assert midpoint == site.cut_point
++
++
++def test_default_quantification_window_is_the_overhang_footprint():
++    site = _only_site()
++    qw_start, qw_end = site.quantification_window()
++    assert (qw_start, qw_end) == site.overhang_interval
++
++
++# ---------------------------------------------------------------------------
++# Gaps
++# ---------------------------------------------------------------------------
++
++@pytest.mark.parametrize('gap', [0, 1, 2])
++def test_tolerated_gaps_are_found(gap):
++    spacer_seq = 'TTT'[:gap]
++    amp = LEFT_FLANK + SPACER_A + spacer_seq + T.reverse_complement(SPACER_B) + RIGHT_FLANK
++    site = _only_site(amplicon_seq=amp)
++    assert site.gap == gap
++    assert site.end - site.start == 18 + gap
++
++
++def test_gap_larger_than_two_is_not_a_site():
++    """Gaps beyond 2 bp abolish cleavage, so they must not resolve."""
++    amp = LEFT_FLANK + SPACER_A + 'TTTTT' + T.reverse_complement(SPACER_B) + RIGHT_FLANK
++    sites = T.resolve_tigr_sites(SPACER_A, SPACER_B, amp)
++    assert sites == []
++
++
++# ---------------------------------------------------------------------------
++# Orientation
++# ---------------------------------------------------------------------------
++
++def test_site_found_when_whole_target_is_reverse_complemented():
++    amp = LEFT_FLANK + T.reverse_complement(TARGET) + RIGHT_FLANK
++    site = _only_site(amplicon_seq=amp)
++    assert site.start == len(LEFT_FLANK)
++    assert site.end == len(LEFT_FLANK) + 18
++    assert site.spacers_on_opposite_strands
++    # B is now the left half-site
++    assert site.left_hit is site.hit_b
++    assert site.cut_point == site.start + 8
++
++
++def test_a_single_spacer_alone_is_not_a_site():
++    """Half a tigRNA must not define a target."""
++    amp = LEFT_FLANK + SPACER_A + RIGHT_FLANK
++    assert T.resolve_tigr_sites(SPACER_A, SPACER_B, amp) == []
++
++
++# ---------------------------------------------------------------------------
++# Mismatches and the seed
++# ---------------------------------------------------------------------------
++
++def test_mismatch_outside_seed_is_reported_but_not_flagged():
++    # mutate the outermost base of half-site A (distal to the cut)
++    amp = list(AMPLICON)
++    pos = len(LEFT_FLANK)
++    amp[pos] = 'C' if amp[pos] != 'C' else 'A'
++    amp = ''.join(amp)
++
++    site = _only_site(amplicon_seq=amp, max_mismatches=1)
++    assert site.total_mismatches == 1
++    assert site.seed_mismatches == []
++
++
++def test_mismatch_next_to_a_nick_is_flagged_as_seed():
++    amp = list(AMPLICON)
++    # base immediately 3' of the bottom nick
++    pos = len(LEFT_FLANK) + 5
++    amp[pos] = 'C' if amp[pos] != 'C' else 'A'
++    amp = ''.join(amp)
++
++    site = _only_site(amplicon_seq=amp, max_mismatches=1)
++    assert site.total_mismatches == 1
++    assert len(site.seed_mismatches) == 1
++
++
++def test_exact_match_required_by_default():
++    amp = list(AMPLICON)
++    amp[len(LEFT_FLANK) + 2] = 'C' if amp[len(LEFT_FLANK) + 2] != 'C' else 'A'
++    assert T.resolve_tigr_sites(SPACER_A, SPACER_B, ''.join(amp)) == []
++
++
++# ---------------------------------------------------------------------------
++# The handoff to CRISPResso2 -- the part that must agree with CRISPResso2's
++# own arithmetic, not just with itself.
++# ---------------------------------------------------------------------------
++
++def _crispresso_cut_points(amplicon, guide_seq, qw_center, qw_size):
++    """Run CRISPResso2's real guide placement and return its cut points."""
++    result = CRISPRessoShared.get_amplicon_info_for_guides(
++        amplicon, [guide_seq], [[]], ['tigr'], [qw_center], [qw_size],
++        None, 0, 0, 0, [True],
++    )
++    # (sequences, intervals, cut_points, plot_cut_points, plot_idxs,
++    #  mismatches, names, sgRNA_include_idxs, include_idxs, exclude_idxs)
++    return result[2], result[7]
++
++
++def test_crispresso_places_the_cut_on_the_junction():
++    site = _only_site()
++    guide_seq, qw_center, qw_size = T.site_to_crispresso_guide(site)
++
++    cut_points, _ = _crispresso_cut_points(AMPLICON, guide_seq, qw_center, qw_size)
++    assert cut_points == [site.cut_point]
++
++
++def test_crispresso_window_matches_the_overhang():
++    site = _only_site()
++    guide_seq, qw_center, qw_size = T.site_to_crispresso_guide(site)
++
++    _, include_idxs = _crispresso_cut_points(AMPLICON, guide_seq, qw_center, qw_size)
++    expected = list(range(site.overhang_interval[0], site.overhang_interval[1] + 1))
++    assert sorted(include_idxs[0]) == expected
++
++
++def test_crispresso_agrees_when_the_site_is_reverse_complemented():
++    """CRISPResso2 searches the guide's reverse complement too; the derived
++    window centre has to put the cut in the right place there as well."""
++    amp = LEFT_FLANK + T.reverse_complement(TARGET) + RIGHT_FLANK
++    site = _only_site(amplicon_seq=amp)
++    guide_seq, qw_center, qw_size = T.site_to_crispresso_guide(site)
++
++    cut_points, _ = _crispresso_cut_points(amp, guide_seq, qw_center, qw_size)
++    assert cut_points == [site.cut_point]
++
++
++@pytest.mark.parametrize('gap', [0, 1, 2])
++def test_crispresso_agrees_for_every_tolerated_gap(gap):
++    spacer_seq = 'TTT'[:gap]
++    amp = LEFT_FLANK + SPACER_A + spacer_seq + T.reverse_complement(SPACER_B) + RIGHT_FLANK
++    site = _only_site(amplicon_seq=amp)
++    guide_seq, qw_center, qw_size = T.site_to_crispresso_guide(site)
++
++    cut_points, _ = _crispresso_cut_points(amp, guide_seq, qw_center, qw_size)
++    assert cut_points == [site.cut_point]
++
++
++def test_crispresso_agrees_for_asymmetric_spacers():
++    """SpTIGR-like systems use shorter spacers; the arithmetic must still hold."""
++    short_b = SPACER_B[:8]
++    amp = LEFT_FLANK + SPACER_A + T.reverse_complement(short_b) + RIGHT_FLANK
++    site = T.resolve_tigr_sites(SPACER_A, short_b, amp)[0]
++    guide_seq, qw_center, qw_size = T.site_to_crispresso_guide(site)
++
++    cut_points, _ = _crispresso_cut_points(amp, guide_seq, qw_center, qw_size)
++    assert cut_points == [site.cut_point]
++    # junction still sits between the half-sites
++    assert site.cut_point == site.start + len(SPACER_A) - 1
++
++
++# ---------------------------------------------------------------------------
++# Reporting
++# ---------------------------------------------------------------------------
++
++def test_schematic_marks_both_nicks():
++    site = _only_site()
++    text = T.render_site_schematic(site, AMPLICON)
++    assert 'top nick' in text and 'bottom nick' in text
++    assert 'v' in text and '^' in text
++    assert TARGET in text
++
++
++@pytest.mark.parametrize('stagger', [8, 10])
++def test_stagger_width_is_configurable(stagger):
++    """The paper's two readings imply 8 or 10 nt; both must work, and both keep
++    the break midpoint on the half-site junction."""
++    site = _only_site(stagger=stagger)
++    assert site.overhang_len == stagger
++    assert site.nick_top - site.nick_bottom == stagger
++    assert (site.nick_top + site.nick_bottom) / 2 == site.cut_point
++    assert site.cut_point == site.start + 9 - 1
++
++
++def test_blunt_cut_has_no_overhang():
++    """--tigr_stagger 0 covers nickase and nuclease-dead effectors."""
++    site = _only_site(stagger=0)
++    assert site.overhang_interval is None
++    assert site.overhang_len == 0
++    assert site.nick_top == site.nick_bottom == site.cut_point
++
++    table = T.format_site_table([site])
++    fields = dict(zip(*(line.split('\t') for line in table.strip().split('\n'))))
++    assert fields['overhang_1based'] == 'none'
++    assert fields['overhang_nt'] == '0'
++
++    text = T.render_site_schematic(site, AMPLICON)
++    assert 'blunt cut' in text
++    assert 'overhang' not in text
++
++
++def test_blunt_cut_still_places_the_window_on_the_junction():
++    site = _only_site(stagger=0)
++    guide_seq, qw_center, qw_size = T.site_to_crispresso_guide(site)
++    cut_points, _ = _crispresso_cut_points(AMPLICON, guide_seq, qw_center, qw_size)
++    assert cut_points == [site.cut_point]
++
++
++def test_schematic_markers_line_up_with_the_sequence():
++    """A nick marker that is off by a column points at the wrong base."""
++    site = _only_site()
++    rows = {}
++    for line in T.render_site_schematic(site, AMPLICON).split('\n'):
++        label = line[2:14].strip()
++        rows[label] = line
++
++    top_row = rows['top']
++    seq_offset = top_row.index("5'-") + 3
++    nick_col = rows['top nick'].index('v')
++    assert top_row[nick_col] == AMPLICON[site.nick_top]
++    assert nick_col - seq_offset == site.nick_top - (site.start - 6)
++
++    bottom_col = rows['bottom nick'].index('^')
++    assert top_row[bottom_col] == AMPLICON[site.nick_bottom]
++
++
++def test_table_window_matches_the_overhang_by_default():
++    site = _only_site()
++    table = T.format_site_table([site])
++    header, row = table.strip().split('\n')
++    fields = dict(zip(header.split('\t'), row.split('\t')))
++    assert fields['quantification_window_1based'] == fields['overhang_1based']
++    assert fields['overhang_nt'] == '8'
++
++
++def test_site_table_has_one_row_per_site_plus_header():
++    site = _only_site()
++    table = T.format_site_table([site])
++    lines = table.strip().split('\n')
++    assert len(lines) == 2
++    assert lines[0].startswith('guide_name\tamplicon')
